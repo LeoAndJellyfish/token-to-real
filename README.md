@@ -2,6 +2,8 @@
 
 > 交互式算术编码（Arithmetic Coding）实验室 —— 把任意 Unicode 文本无损编码为 $[0, 1)$ 区间内的唯一实数，并在数轴上实时观察区间递归切分与不同概率模型的「压缩即智能」表现。
 
+- **在线体验**：[https://word2real.leojellyfish.cn](https://word2real.leojellyfish.cn)（部署于 Tencent EdgeOne Pages）
+
 ---
 
 ## 核心特性

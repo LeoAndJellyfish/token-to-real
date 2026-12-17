@@ -121,6 +121,8 @@ export function CompareView({
   const llmAutoAbortRef = useRef<AbortController | null>(null);
   const immediateAutoLlmRef = useRef(false);
   const cancelledAutoLlmKeyRef = useRef<string | null>(null);
+  const isQueueRunningRef = useRef(isQueueRunning);
+  isQueueRunningRef.current = isQueueRunning;
 
   const bounded = text.slice(0, 200);
   const rawUtf8Bytes = useMemo(() => sharedEncoder.encode(bounded).length, [bounded]);
@@ -245,10 +247,10 @@ export function CompareView({
 
   // Clear stale row statuses on sample text change if not currently inside batch queue
   useEffect(() => {
-    if (!isQueueRunning) {
+    if (!isQueueRunningRef.current) {
       setRowStatus({});
     }
-  }, [bounded, isQueueRunning]);
+  }, [bounded]);
 
   // Auto-run ONLY the currently loaded local LLM if selected and uncached (zero surprise downloads)
   const loadedRepoId = llmState.status === 'ready' ? llmState.loadedModelId : null;
@@ -262,11 +264,13 @@ export function CompareView({
   const loadedFreshResult = loadedContestant
     ? getFreshCompareEntry(compareCache, bounded, loadedContestant)
     : null;
+  const loadedKey = loadedContestant?.key ?? null;
+  const loadedConfigSig = loadedContestant?.configSignature ?? null;
+  const hasLoadedFreshResult = Boolean(loadedFreshResult);
 
   useEffect(() => {
-    if (!loadedContestant || isQueueRunning || loadedFreshResult) return;
-    if (rowStatus[loadedContestant.key]) return;
-    const cancelToken = `${loadedContestant.key}::${bounded}`;
+    if (!loadedKey || !loadedConfigSig || isQueueRunning || hasLoadedFreshResult) return;
+    const cancelToken = `${loadedKey}::${loadedConfigSig}::${bounded}`;
     if (cancelledAutoLlmKeyRef.current === cancelToken) return;
 
     const delay = immediateAutoLlmRef.current ? 0 : 200;
@@ -274,33 +278,39 @@ export function CompareView({
     const controller = new AbortController();
 
     const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
       llmAutoAbortRef.current?.abort();
       llmAutoAbortRef.current = controller;
-      updateRowStatus(loadedContestant.key, { state: 'encoding', stepCount: 0 });
+      updateRowStatus(loadedKey, { state: 'encoding', stepCount: 0 });
 
       void arithmeticEncode(browserLlmModel, bounded, {
         signal: controller.signal,
-        onStep: createThrottledStepHandler(loadedContestant.key, controller.signal),
+        onStep: createThrottledStepHandler(loadedKey, controller.signal),
       })
         .then((res) => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || llmAutoAbortRef.current !== controller) return;
           onCacheResult({
-            contestantKey: loadedContestant.key,
+            contestantKey: loadedKey,
             sampleText: bounded,
-            configSignature: loadedContestant.configSignature,
+            configSignature: loadedConfigSig,
             result: res,
           });
-          updateRowStatus(loadedContestant.key, null);
+          updateRowStatus(loadedKey, null);
         })
         .catch((err) => {
           if (controller.signal.aborted || (err as Error)?.name === 'AbortError') {
-            updateRowStatus(loadedContestant.key, null);
+            if (llmAutoAbortRef.current === controller) {
+              updateRowStatus(loadedKey, null);
+            }
             return;
           }
-          updateRowStatus(loadedContestant.key, {
-            state: 'error',
-            message: err instanceof Error ? err.message : String(err),
-          });
+          cancelledAutoLlmKeyRef.current = cancelToken;
+          if (llmAutoAbortRef.current === controller) {
+            updateRowStatus(loadedKey, {
+              state: 'error',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
         })
         .finally(() => {
           if (llmAutoAbortRef.current === controller) {
@@ -315,10 +325,10 @@ export function CompareView({
     };
   }, [
     bounded,
-    loadedContestant,
-    loadedFreshResult,
+    loadedKey,
+    loadedConfigSig,
+    hasLoadedFreshResult,
     isQueueRunning,
-    rowStatus,
     onCacheResult,
     updateRowStatus,
     createThrottledStepHandler,
@@ -369,7 +379,9 @@ export function CompareView({
             updateRowStatus(c.key, null);
           } catch (err) {
             if (controller.signal.aborted || (err as Error)?.name === 'AbortError') {
-              updateRowStatus(c.key, null);
+              if (queueAbortRef.current === controller) {
+                updateRowStatus(c.key, null);
+              }
               return;
             }
             updateRowStatus(c.key, {
@@ -410,7 +422,9 @@ export function CompareView({
           } catch (err) {
             queueOwnedLlmLoadRef.current = false;
             if (controller.signal.aborted || (err as Error)?.name === 'AbortError') {
-              updateRowStatus(c.key, null);
+              if (queueAbortRef.current === controller) {
+                updateRowStatus(c.key, null);
+              }
               break;
             }
             updateRowStatus(c.key, {
@@ -454,7 +468,7 @@ export function CompareView({
 
   const handleStopQueue = () => {
     if (loadedContestant) {
-      cancelledAutoLlmKeyRef.current = `${loadedContestant.key}::${bounded}`;
+      cancelledAutoLlmKeyRef.current = `${loadedContestant.key}::${loadedContestant.configSignature}::${bounded}`;
     }
     llmAutoAbortRef.current?.abort();
     llmAutoAbortRef.current = null;
@@ -595,7 +609,10 @@ export function CompareView({
           id="compare-text-input"
           className="editorial-input"
           value={text}
-          onChange={(e) => onTextChange(e.target.value)}
+          onChange={(e) => {
+            cancelledAutoLlmKeyRef.current = null;
+            onTextChange(e.target.value);
+          }}
           placeholder="输入任意单词、中文诗词或句段，对比各模型压缩率"
         />
 
